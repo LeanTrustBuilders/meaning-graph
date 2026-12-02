@@ -388,4 +388,22 @@ def privateName (s : String) : Name := .mkStr (.mkNum `_private.M 0) s
   some (addMacroScope `M (privateName "bar") 4)
 #guard privateCandidate? `foo `bar == none
 
+/-! ## Restoring a root's old hash
+
+`V2.base` was rewritten. Given `V1.base`'s hash, everything resting on it in version 2 has its
+version 1 hash again, `S` and `mkS` included; and each rests on `base` alone. -/
+
+/-- info: (true, true, #[`V2.base], #[]) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let names := #[`uses, `aboutUses, `S, `mkS, `other, `pair]
+  let v1 ← meanings (names.map (`MeaningGraph.TestHash.V1 ++ ·))
+  let w ← (Walk.new (← getEnv)).restore #[(``V2.base, (← meanings #[``V1.base])[0]!)]
+    |>.visit (names.map (`MeaningGraph.TestHash.V2 ++ ·))
+  let v2 := names.map fun n => (w.meaning? (`MeaningGraph.TestHash.V2 ++ n)).getD 0
+  let r := w.reaching ((∅ : Std.HashSet Name).insert ``V2.base) #[``V2.uses, ``V2.other]
+  let short (n : Name) := n.replacePrefix `MeaningGraph.TestHash .anonymous
+  return (v1 == v2, (← meanings #[``V2.uses]) != #[v1[0]!], (r.getD ``V2.uses #[]).map short,
+    (r.getD ``V2.other #[]).map short)
+
 end MeaningGraph.TestHash

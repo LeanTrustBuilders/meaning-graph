@@ -461,6 +461,45 @@ def Walk.visit (w : Walk) (roots : Array Name) : MetaM Walk := do
       if !w.blockHash.contains mh && !started.contains mh then stack := stack.push (mh, false)
   return w
 
+/-- The walk with the constants of `old` keeping the hashes given, as if they had not changed: what
+they rest on is not visited, and what rests on them is hashed with those hashes. A constant that does
+not head its block (a constructor, a member of a mutual block) is left as it is. With the old hashes
+of rewritten declarations whose old and new versions are proved equal, a declaration whose hash is
+then its old one differs from its old version only there (bridges, `trust-extract --restored`). -/
+def Walk.restore (w : Walk) (old : Array (Name × UInt64)) : Walk :=
+  old.foldl (init := w) fun w (n, h) =>
+    if blockHead w.env n == n then
+      { w with position := w.position.insert n (n, 0), blockHash := w.blockHash.insert n h }
+    else w
+
+/-- For each of `names`, the constants of `targets` it rests on through the blocks the walk visited
+(those of a restored walk's `old`, say). -/
+def Walk.reaching (w : Walk) (targets : Std.HashSet Name) (names : Array Name) :
+    Std.HashMap Name (Array Name) := Id.run do
+  let mut memo : Std.HashMap Name (Std.HashSet Name) := {}
+  let mut stack : Array (Name × Bool) := names.map fun n => (blockHead w.env n, false)
+  let mut started : Std.HashSet Name := {}
+  while !stack.isEmpty do
+    let (h, done) := stack.back!
+    stack := stack.pop
+    let mentions := (w.blocks.get? h).map (·.mentions) |>.getD #[]
+    if done then
+      let mut s : Std.HashSet Name := {}
+      for m in mentions do
+        if targets.contains m then s := s.insert m
+        else for t in memo.getD (blockHead w.env m) {} do s := s.insert t
+      memo := memo.insert h s
+      continue
+    if memo.contains h || started.contains h || targets.contains h then continue
+    started := started.insert h
+    stack := stack.push (h, true)
+    for m in mentions do
+      let mh := blockHead w.env m
+      if !targets.contains m && !memo.contains mh && !started.contains mh then stack := stack.push (mh, false)
+  return names.foldl (init := {}) fun out n =>
+    let s := if targets.contains n then ({} : Std.HashSet Name).insert n else memo.getD (blockHead w.env n) {}
+    out.insert n (s.toArray.qsort (·.toString < ·.toString))
+
 /-- A new walk under `rule`, which erases proofs unless `keepProofs`. -/
 def Walk.new (env : Environment) (rule : Rule := .meaning) (keepProofs := false) : Walk :=
   { rule, env, keepProofs }
