@@ -92,11 +92,12 @@ term: coercion instances and notation. No hash covers these.
 ### `MeaningGraph.Hash`: one rule for the graph and the hash
 
 `import MeaningGraph.Hash` gives what a declaration's meaning rests on and a hash of it, from one walk
-under one rule (`ltb-meaning/1`), so the two agree by construction:
+under one rule (`ltb-meaning/2`), so the two agree by construction:
 
 - **Proofs are erased everywhere**, in types, values and helpers: an argument whose expected type is a
   proposition, and a let-bound value whose type is one, become a marker. A declaration whose type is
   a proposition means its statement.
+- **Tactic defaults are erased**: `autoParam T tac` is `T`. A default value (`optParam T v`) is kept.
 - **Content**: a definition's type and erased value; a theorem's, axiom's or opaque constant's type;
   an inductive type with its mutual block and constructors. A constructor or recursor stands for its
   block.
@@ -112,6 +113,9 @@ under one rule (`ltb-meaning/1`), so the two agree by construction:
 - **The content hash** (`ltb-content/1`: `Walk.new env (keepProofs := true)`, then `Walk.content?`)
   erases nothing: it covers everything the kernel checked, proofs included, and moves when a proof
   anywhere underneath changes.
+- **The defaults hash** (`ltb-defaults/1`: `Walk.defaults?`) covers the tactics that fill a
+  declaration's data arguments, each with its position: a default can change while the meaning does
+  not.
 
 So a declaration's meaning hash changes exactly when something in its `meaning` closure changes, and
 its content hash exactly when something in its `term` closure does (up to 64-bit collisions), whatever

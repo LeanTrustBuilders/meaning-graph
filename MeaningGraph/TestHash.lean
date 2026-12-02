@@ -289,6 +289,72 @@ def small : List String := ["pos", "threePos", "three", "four"]
     ← changed `MeaningGraph.TestHash.W1 `MeaningGraph.TestHash.W2 contents small,
     ← restsOn `MeaningGraph.TestHash.W1 "pos" small (keepProofs := true))
 
+/-! ## Tactic defaults
+
+`autoParam T tac`, which elaboration fills by running `tac`, is `T`: the tactic is not meaning. `D2`
+changes every tactic of `D1`; `D3` has none. A tactic that fills a data argument is recorded in the
+defaults hash, one that fills a proof is not. -/
+
+namespace D1
+def withDefault (n : Nat := by exact 3) : Nat := n + 1
+def withProof (n : Nat) (_h : 0 < n := by decide) : Nat := n
+structure Pt where
+  x : Nat
+  pos : 0 < x + 1 := by omega
+end D1
+
+namespace D2
+def withDefault (n : Nat := by exact 4) : Nat := n + 1
+def withProof (n : Nat) (_h : 0 < n := by omega) : Nat := n
+structure Pt where
+  x : Nat
+  pos : 0 < x + 1 := by simp
+end D2
+
+namespace D3
+def withDefault (n : Nat) : Nat := n + 1
+def withProof (n : Nat) (_h : 0 < n) : Nat := n
+structure Pt where
+  x : Nat
+  pos : 0 < x + 1
+end D3
+
+def withDefaults : List String := ["withDefault", "withProof", "Pt"]
+
+/-- The local hash of each of `names`, from one walk. -/
+def locals (names : Array Name) : MetaM (Array UInt64) := do
+  let w ← walk names
+  return names.map fun n => (w.localHash n).1
+
+/-- The defaults hash of each of `names`, from one walk. -/
+def defaultsOf (names : Array Name) : MetaM (Array UInt64) := do
+  let w ← walk names
+  return names.map fun n => (w.defaults? n).getD 0
+
+-- Neither the meaning nor the local hash sees a tactic, or whether there is one.
+/-- info: ([], [], [], []) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let (d1, d2, d3) := (`MeaningGraph.TestHash.D1, `MeaningGraph.TestHash.D2, `MeaningGraph.TestHash.D3)
+  return (← changed d1 d2 meanings withDefaults, ← changed d1 d3 meanings withDefaults,
+    ← changed d1 d2 locals withDefaults, ← changed d1 d3 locals withDefaults)
+
+-- The defaults hash sees the tactic that fills a data argument; the content hash sees every tactic.
+/-- info: (["withDefault"], ["withDefault"], ["withDefault", "withProof", "Pt"]) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let (d1, d2, d3) := (`MeaningGraph.TestHash.D1, `MeaningGraph.TestHash.D2, `MeaningGraph.TestHash.D3)
+  return (← changed d1 d2 defaultsOf withDefaults, ← changed d1 d3 defaultsOf withDefaults,
+    ← changed d1 d2 contents withDefaults)
+
+-- What the tactics mention is no dependency: not `autoParam`, and not the `Syntax` they are.
+/-- info: (false, false, false) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let w ← walk #[``D1.withDefault, ``D1.Pt]
+  return ((← targets ``D1.Pt).contains ``autoParam, w.blocks.contains ``autoParam,
+    w.blocks.contains ``Lean.Syntax)
+
 /-! ## Linear in the distinct subterms
 
 An expression can share subterms so much that it is a tree of 10⁸ nodes on a few hundred (Tau Ceti's
