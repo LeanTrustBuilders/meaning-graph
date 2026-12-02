@@ -45,7 +45,7 @@ structure Options where
   /-- Where closures stop. -/
   boundary : Boundary := .project
   /-- Which constants are declarations, the nodes of the graphs; the others are looked through. The
-  rule `ltb-meaning/1` by default; `Rule.completion` takes what Lean offers for completion. -/
+  rule `ltb-meaning/2` by default; `Rule.completion` takes what Lean offers for completion. -/
   rule : Rule := .meaning
 deriving Inhabited
 

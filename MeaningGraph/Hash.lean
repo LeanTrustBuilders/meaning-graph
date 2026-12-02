@@ -10,13 +10,17 @@ public import MeaningGraph.Basic
 What a declaration's meaning depends on, and a hash of that meaning, computed in one walk and from
 one rule, so that the two agree by construction (`meaning-hash.md` in LeanTrustBuilders/design).
 
-## The rule (`ltb-meaning/1`)
+## The rule (`ltb-meaning/2`)
 
 * **Proofs are erased, everywhere.** In types, in values, in helpers: an argument whose expected
   type is a proposition, and a let-bound value whose type is one, is replaced by a marker. The
   expected type comes from the type of the function applied, so what is left mentions nothing the
   proofs alone mentioned. A declaration whose type is a proposition (a theorem, an instance of a
   `Prop` class, a `Prop`-valued `def`) means its statement.
+* **Tactic defaults are erased.** `autoParam T tac` is `T`: the tactic `tac` only tells elaboration
+  how to fill an argument left out, and `autoParam` reduces to `T`. It is a `Syntax` term, so keeping
+  it made every structure with such a field (`Preorder`, `Monoid`, `Rat`) rest on Lean's `String`
+  and `Syntax`. A default *value* (`optParam T v`) is kept: `v` is a term of the library.
 * **Content.** A definition's content is its type and its (erased) value. A theorem's, an axiom's
   and an opaque constant's is its type. An inductive type is taken with the other types of its
   mutual block and their constructors (a *block*); the recursors follow from them and are not
@@ -37,6 +41,12 @@ one rule, so that the two agree by construction (`meaning-hash.md` in LeanTrustB
   declarations, and to the helpers they own, by name. Helpers it owns (named under it:
   `foo.match_1`, `foo._proof_1`, …), and helpers nobody owns, are looked through. It says whether the
   declaration itself was rewritten.
+
+**The defaults hash** (`ltb-defaults/1`) of a declaration says which tactics fill its data
+arguments: those `autoParam`s of its statement (with the constructors' types, for an inductive type)
+whose type is not a proposition, each with its position, the tactic hashed with the names it uses. It
+lets a record notice that a default changed although the meaning did not. A declaration with no such
+default has the hash of the empty list.
 
 **Consequence.** Whatever `isNode` says, a declaration's meaning hash changes exactly when its own
 content (with the helpers it looks through) changes, or the meaning hash of something it refers to
@@ -70,17 +80,21 @@ structure Rule where
   isNode : Environment → Name → ConstantInfo → Bool
 
 /-- The suite's rule: declarations are those a person wrote, private ones included. -/
-def Rule.meaning : Rule := { name := "ltb-meaning/1", isNode := isDeclaration }
+def Rule.meaning : Rule := { name := "ltb-meaning/2", isNode := isDeclaration }
 
 instance : Inhabited Rule := ⟨.meaning⟩
 
 /-- The same, with the declarations completion offers (trust's rule, `isCompletionVisible`). -/
 def Rule.completion : Rule :=
-  { name := "ltb-meaning/1+completion", isNode := fun env n _ => isCompletionVisible env n }
+  { name := "ltb-meaning/2+completion", isNode := fun env n _ => isCompletionVisible env n }
 
 /-- The name of the content hash, the hash of a walk that keeps proofs, recorded with the hashes it
 gave. Bump it whenever what that walk hashes changes. -/
 def contentHasherName : String := "ltb-content/1"
+
+/-- The name of the defaults hash (`Walk.defaults?`), recorded with the hashes it gave. Bump it
+whenever what it hashes changes. -/
+def defaultsHasherName : String := "ltb-defaults/1"
 
 /-! ## Erasing proofs -/
 
@@ -94,7 +108,7 @@ abbrev EraseM := StateRefT (Std.HashMap ExprStructEq Expr) MetaM
 
 /-- `e`, which is not itself a proof, with its proofs erased: every argument whose expected type is a
 proposition, and every let-bound value whose type is one, becomes `proofMarker`. The expected type
-of an argument is read off the type of the function applied. -/
+of an argument is read off the type of the function applied. `autoParam T tac` becomes `T`. -/
 partial def erase (e : Expr) : EraseM Expr := do
   match e with
   | .bvar .. | .fvar .. | .mvar .. | .sort .. | .lit .. | .const .. => return e
@@ -103,6 +117,10 @@ partial def erase (e : Expr) : EraseM Expr := do
   let r ← match e with
     | .app .. => do
       let f := e.getAppFn
+      if f.isConstOf ``autoParam && e.getAppNumArgs ≥ 2 then
+        let args := e.getAppArgs
+        erase (mkAppN args[0]! (args.extract 2 args.size))
+      else
       let mut out ← erase f
       let mut ty ← inferType f
       for a in e.getAppArgs do
@@ -135,6 +153,41 @@ partial def erase (e : Expr) : EraseM Expr := do
 well typed). -/
 def eraseOrKeep (e : Expr) : MetaM (Expr × Bool) := do
   try return ((← (erase e).run' {}), false) catch _ => return (e, true)
+
+/-! ## Tactic defaults -/
+
+abbrev DefaultsM := StateRefT (Std.HashMap ExprStructEq (Array (Nat × Expr))) MetaM
+
+/-- The tactics that fill data arguments in `e`: each `autoParam T tac` whose `T` is not a
+proposition, with the number of binders around it inside `e`, in order. -/
+partial def dataDefaults (e : Expr) : DefaultsM (Array (Nat × Expr)) := do
+  match e with
+  | .bvar .. | .fvar .. | .mvar .. | .sort .. | .lit .. | .const .. => return #[]
+  | _ =>
+  if let some r := (← get).get? e then return r
+  let shift (k : Nat) (xs : Array (Nat × Expr)) := xs.map fun (d, t) => (d + k, t)
+  let r ← match e with
+    | .app .. => do
+      let args := e.getAppArgs
+      if e.getAppFn.isConstOf ``autoParam && args.size ≥ 2 then
+        let data ← (do return !(← isProp args[0]!)) <|> pure true
+        let inner ← dataDefaults args[0]!
+        pure (if data then #[(0, args[1]!)] ++ inner else inner)
+      else
+        let mut out ← dataDefaults e.getAppFn
+        for a in args do out := out ++ (← dataDefaults a)
+        pure out
+    | .lam n t b bi | .forallE n t b bi => do
+      let ts ← dataDefaults t
+      withLocalDecl n bi t fun x => do return ts ++ shift 1 (← dataDefaults (b.instantiate1 x))
+    | .letE n t v b nondep => do
+      let ts := (← dataDefaults t) ++ (← dataDefaults v)
+      withLetDecl n t v (nondep := nondep) fun x => do
+        return ts ++ shift 1 (← dataDefaults (b.instantiate1 x))
+    | .mdata _ b | .proj _ _ b => dataDefaults b
+    | _ => pure #[]
+  modify (·.insert e r)
+  return r
 
 /-! ## Blocks -/
 
@@ -176,6 +229,10 @@ structure Block where
   mentions : Array Name
   /-- Whether erasing its proofs failed somewhere (the content is then kept whole). -/
   eraseFailed : Bool := false
+  /-- The tactics that fill its data arguments (`dataDefaults` of its statement, with the
+  constructors' types for an inductive block): for each expression, by position. Empty in a walk
+  that keeps proofs. -/
+  defaults : Array (Nat × Nat × Expr) := #[]
 deriving Inhabited
 
 /-- The block `n` belongs to, named by its head. -/
@@ -202,6 +259,14 @@ def mentionsOf (es : Array Expr) (members : Array Name) : Array Name := Id.run d
         out := out.push n
   return out
 
+/-- `dataDefaults` of each of `es`, with the expression's index. -/
+def defaultsOf (es : Array Expr) : MetaM (Array (Nat × Nat × Expr)) := do
+  let mut out := #[]
+  for h : i in [0:es.size] do
+    if (es[i].find? (·.isConstOf ``autoParam)).isSome then
+      for (d, t) in ← (dataDefaults es[i]).run' {} do out := out.push (i, d, t)
+  return out
+
 /-- Builds the block whose head is `head`, erasing its proofs; or, with `keepProofs`, whole: a
 theorem's proof and an opaque constant's value are then part of its content. -/
 def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
@@ -216,6 +281,8 @@ def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
     let recs := (v.all.toArray.map (·.str "rec") ++
       (Array.range v.numNested).map fun i => head.str s!"rec_{i + 1}").filter env.contains
     let members := inds.map (·.name) ++ ctors.map (·.name) ++ recs
+    let defaults ← if keepProofs then pure #[] else
+      defaultsOf (inds.map (·.type) ++ ctors.map (·.type))
     let mut types := #[]
     for i in inds do
       let (t, f) ← er i.type
@@ -230,7 +297,7 @@ def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
              statementSize := types.size
              shape := #[v.numParams] ++ inds.flatMap (fun i => #[i.numIndices, i.ctors.length])
              statementMentions := mentionsOf types members, mentions := mentionsOf exprs members
-             eraseFailed := failed }
+             eraseFailed := failed, defaults }
   | .quotInfo v =>
     let exprs := #[v.type]
     let k := match v.kind with | .type => 0 | .ctor => 1 | .lift => 2 | .ind => 3
@@ -249,6 +316,7 @@ def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
                mentions := mentionsOf exprs #[head] }
     let isProp ← (do if info matches .thmInfo _ then return true else Meta.isProp info.type) <|>
       pure false
+    let defaults ← defaultsOf #[info.type]
     let (type, f₁) ← eraseOrKeep info.type
     failed := failed || f₁
     let (kind, exprs) ← match info, isProp with
@@ -260,7 +328,7 @@ def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
       | _, false => pure (Kind.opaque, #[type])
     return { head, members := #[head], kind, levelParams := info.levelParams, exprs
              statementSize := 1, shape := #[], statementMentions := mentionsOf #[type] #[head]
-             mentions := mentionsOf exprs #[head], eraseFailed := failed }
+             mentions := mentionsOf exprs #[head], eraseFailed := failed, defaults }
 
 /-! ## Hashing -/
 
@@ -317,6 +385,17 @@ def Block.hash (b : Block) (ref : Name → UInt64) : UInt64 :=
 /-- A name's hash, for references by name. -/
 def hashName (n : Name) : UInt64 := mixHash 51 (hash n.toString)
 
+/-- The defaults hash of a block (`ltb-defaults/1`): each tactic with its position, the tactic hashed
+with the names it uses. A tactic is a constant (`foo._auto_1`), hashed by its value, a `Syntax` term
+without source positions. -/
+def Block.defaultsHash (env : Environment) (b : Block) : UInt64 :=
+  b.defaults.foldl (init := mixHash 61 b.defaults.size.toUInt64) fun acc (i, d, t) =>
+    let t := match t with
+      | .const c _ => ((env.find? c).bind (·.value?)).getD t
+      | _ => t
+    let h := Id.run ((hashExpr [] hashName t).run' {})
+    mixHash acc (mixHash (mixHash i.toUInt64 d.toUInt64) h)
+
 /-! ## The walk -/
 
 /-- Everything the walk computed: blocks and their hashes, for every constant reached. The hashes
@@ -348,6 +427,10 @@ def Walk.meaning? (w : Walk) (n : Name) : Option UInt64 := w.hash? n
 
 /-- The content hash of a constant a walk that keeps proofs reached. -/
 def Walk.content? (w : Walk) (n : Name) : Option UInt64 := w.hash? n
+
+/-- The defaults hash (`ltb-defaults/1`) of a constant a walk that erases proofs reached: its block's. -/
+def Walk.defaults? (w : Walk) (n : Name) : Option UInt64 :=
+  (w.blocks.get? (blockHead w.env n)).map (·.defaultsHash w.env)
 
 /-- Walks everything `roots` rest on and hashes it, reusing what `w` already has: blocks are built
 (proofs erased) the first time they are reached, and hashed once everything they mention is. -/
