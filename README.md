@@ -117,9 +117,10 @@ under one rule (`ltb-meaning/2`), so the two agree by construction:
   declaration's data arguments, each with its position: a default can change while the meaning does
   not.
 - **Restored hashes** (`Walk.restore`): a walk in which some constants keep hashes given, as if
-  they had not changed, so that what rests on them is hashed with those. Given the old hashes of
-  rewritten declarations, a declaration whose hash is then its old one differs from its old version
-  only at them; `Walk.reaching` says which of them each declaration rests on.
+  they had not changed, so that what rests on them is hashed with those; an inductive type's
+  constructors and recursors keep their positions in its block. Given the old hashes of rewritten
+  declarations, a declaration whose hash is then its old one differs from its old version only at
+  them; `Walk.reaching` says which of them each declaration rests on.
 
 So a declaration's meaning hash changes exactly when something in its `meaning` closure changes, and
 its content hash exactly when something in its `term` closure does (up to 64-bit collisions), whatever
