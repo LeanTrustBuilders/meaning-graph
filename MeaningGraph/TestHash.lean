@@ -406,4 +406,49 @@ version 1 hash again, `S` and `mkS` included; and each rests on `base` alone. -/
   return (v1 == v2, (← meanings #[``V2.uses]) != #[v1[0]!], (r.getD ``V2.uses #[]).map short,
     (r.getD ``V2.other #[]).map short)
 
+/-! ## Restoring a structure's old hash
+
+`W2.T` repackages `W1.T`'s `Prop` field in a class, its data field unchanged. Given `W1.T`'s hash,
+what rests on `W2.T` has its version 1 hash again through its constructor (`one`), its projection
+(`get`) and its type (`get_one`), and each rests on `W2.T`. A match on it (`isOne`) binds the
+`Prop` field with its type, in its matcher's type: its hash stays version 2's. -/
+
+namespace W1
+structure T where
+  x : Nat
+  pos : 0 < x
+def one : T := ⟨1, Nat.one_pos⟩
+def get (t : T) : Nat := t.x
+def isOne : T → Bool
+  | ⟨x, _⟩ => x == 1
+theorem get_one : ∀ t : T, t = one → get t = 1 := by intro t h; subst h; rfl
+end W1
+
+namespace W2
+class Pos (x : Nat) : Prop where
+  pos : 0 < x
+structure T where
+  x : Nat
+  pos : Pos x
+def one : T := ⟨1, ⟨Nat.one_pos⟩⟩
+def get (t : T) : Nat := t.x
+def isOne : T → Bool
+  | ⟨x, _⟩ => x == 1
+theorem get_one : ∀ t : T, t = one → get t = 1 := by intro t h; subst h; rfl
+end W2
+
+/-- info: (#[true, true, false, true], true, #[`W2.T], #[`W2.T], #[`W2.T], #[`W2.T]) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let names := #[`one, `get, `isOne, `get_one]
+  let v1 ← meanings (names.map (`MeaningGraph.TestHash.W1 ++ ·))
+  let w ← (Walk.new (← getEnv)).restore #[(``W2.T, (← meanings #[``W1.T])[0]!)]
+    |>.visit (names.map (`MeaningGraph.TestHash.W2 ++ ·))
+  let v2 := names.map fun n => (w.meaning? (`MeaningGraph.TestHash.W2 ++ n)).getD 0
+  let r := w.reaching ((∅ : Std.HashSet Name).insert ``W2.T) (names.map (`MeaningGraph.TestHash.W2 ++ ·))
+  let short (n : Name) := n.replacePrefix `MeaningGraph.TestHash .anonymous
+  return ((v1.zip v2).map fun (a, b) => a == b, (← meanings #[``W2.one]) != #[v1[0]!],
+    (r.getD ``W2.one #[]).map short, (r.getD ``W2.get #[]).map short, (r.getD ``W2.isOne #[]).map short,
+    (r.getD ``W2.get_one #[]).map short)
+
 end MeaningGraph.TestHash

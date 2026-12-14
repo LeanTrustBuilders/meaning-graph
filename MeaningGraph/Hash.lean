@@ -246,6 +246,20 @@ def blockHead (env : Environment) (n : Name) : Name :=
   | some (.inductInfo v) => v.all.headD n
   | _ => n
 
+/-- The members of the block `head` heads, in the order of their positions in it: an inductive type's
+types (its mutual block), their constructors, then its recursors; any other constant alone. -/
+def blockMembers (env : Environment) (head : Name) : Array Name :=
+  match env.find? head with
+  | some (.inductInfo v) =>
+    let inds := v.all.toArray
+    let ctors := inds.flatMap fun t => match env.find? t with
+      | some (.inductInfo w) => w.ctors.toArray
+      | _ => #[]
+    let recs := (inds.map (·.str "rec") ++
+      (Array.range v.numNested).map fun i => head.str s!"rec_{i + 1}").filter env.contains
+    inds ++ ctors ++ recs
+  | _ => #[head]
+
 /-- The constants `es` mention, and the structures their projections name, outside `members`, in
 order of first mention. -/
 def mentionsOf (es : Array Expr) (members : Array Name) : Array Name := Id.run do
@@ -278,9 +292,7 @@ def mkBlock (head : Name) (keepProofs : Bool := false) : MetaM Block := do
   | .inductInfo v =>
     let inds ← v.all.toArray.mapM getConstInfoInduct
     let ctors ← (inds.flatMap (·.ctors.toArray)).mapM getConstInfoCtor
-    let recs := (v.all.toArray.map (·.str "rec") ++
-      (Array.range v.numNested).map fun i => head.str s!"rec_{i + 1}").filter env.contains
-    let members := inds.map (·.name) ++ ctors.map (·.name) ++ recs
+    let members := blockMembers env head
     let defaults ← if keepProofs then pure #[] else
       defaultsOf (inds.map (·.type) ++ ctors.map (·.type))
     let mut types := #[]
@@ -462,18 +474,22 @@ def Walk.visit (w : Walk) (roots : Array Name) : MetaM Walk := do
   return w
 
 /-- The walk with the constants of `old` keeping the hashes given, as if they had not changed: what
-they rest on is not visited, and what rests on them is hashed with those hashes. A constant that does
-not head its block (a constructor, a member of a mutual block) is left as it is. With the old hashes
-of rewritten declarations whose old and new versions are proved equal, a declaration whose hash is
-then its old one differs from its old version only there (bridges, `trust-extract --restored`). -/
+they rest on is not visited, and what rests on them is hashed with those hashes. An inductive type
+keeps its block's old hash, and its constructors and recursors their positions in it, which must be
+those of the old version. A constant that does not head its block (a constructor, a member of a
+mutual block) is left as it is. With the old hashes of rewritten declarations whose old and new
+versions are proved equal, or for a structure proved to correspond, a declaration whose hash is then
+its old one differs from its old version only there (bridges, `trust-extract --restored`). -/
 def Walk.restore (w : Walk) (old : Array (Name × UInt64)) : Walk :=
   old.foldl (init := w) fun w (n, h) =>
     if blockHead w.env n == n then
-      { w with position := w.position.insert n (n, 0), blockHash := w.blockHash.insert n h }
+      { w with position := (blockMembers w.env n).zipIdx.foldl (fun m (c, i) => m.insert c (n, i)) w.position
+               blockHash := w.blockHash.insert n h }
     else w
 
 /-- For each of `names`, the constants of `targets` it rests on through the blocks the walk visited
-(those of a restored walk's `old`, say). -/
+(those of a restored walk's `old`, say), a reference to an inductive type's constructor or recursor
+being one to the type. -/
 def Walk.reaching (w : Walk) (targets : Std.HashSet Name) (names : Array Name) :
     Std.HashMap Name (Array Name) := Id.run do
   let mut memo : Std.HashMap Name (Std.HashSet Name) := {}
@@ -486,8 +502,10 @@ def Walk.reaching (w : Walk) (targets : Std.HashSet Name) (names : Array Name) :
     if done then
       let mut s : Std.HashSet Name := {}
       for m in mentions do
-        if targets.contains m then s := s.insert m
-        else for t in memo.getD (blockHead w.env m) {} do s := s.insert t
+        -- a constructor or a recursor of a target is the target
+        let mh := blockHead w.env m
+        if targets.contains mh then s := s.insert mh
+        else for t in memo.getD mh {} do s := s.insert t
       memo := memo.insert h s
       continue
     if memo.contains h || started.contains h || targets.contains h then continue
@@ -495,9 +513,10 @@ def Walk.reaching (w : Walk) (targets : Std.HashSet Name) (names : Array Name) :
     stack := stack.push (h, true)
     for m in mentions do
       let mh := blockHead w.env m
-      if !targets.contains m && !memo.contains mh && !started.contains mh then stack := stack.push (mh, false)
+      if !targets.contains mh && !memo.contains mh && !started.contains mh then stack := stack.push (mh, false)
   return names.foldl (init := {}) fun out n =>
-    let s := if targets.contains n then ({} : Std.HashSet Name).insert n else memo.getD (blockHead w.env n) {}
+    let h := blockHead w.env n
+    let s := if targets.contains h then ({} : Std.HashSet Name).insert h else memo.getD h {}
     out.insert n (s.toArray.qsort (·.toString < ·.toString))
 
 /-- A new walk under `rule`, which erases proofs unless `keepProofs`. -/
