@@ -451,4 +451,73 @@ end W2
     (r.getD ``W2.one #[]).map short, (r.getD ``W2.get #[]).map short, (r.getD ``W2.isOne #[]).map short,
     (r.getD ``W2.get_one #[]).map short)
 
+/-! ## The property hash
+
+`P2.big` computes what `P1.big` does in another way. Its characterization `big_iff` has the same
+property hash in both versions, though `big` and `big_iff` have other meaning hashes. The property of
+`big_iff'` in version 2 is another one. No property hash for a characterization that mentions the
+definition on both sides (`self`), nor for one whose property rests on it through another declaration
+(`around`), though each is proved. -/
+
+namespace P1
+def big (n : Nat) : Nat := n + 10
+theorem big_iff (n m : Nat) : m = big n ↔ m = n + 10 := Iff.rfl
+theorem big_iff' (n m : Nat) : m = big n ↔ m = n + 10 := Iff.rfl
+end P1
+
+namespace P2
+def big : Nat → Nat
+  | 0 => 10
+  | n + 1 => big n + 1
+theorem big_eq (n : Nat) : big n = n + 10 := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [big, ih]
+theorem big_iff (n m : Nat) : m = big n ↔ m = n + 10 := by rw [big_eq]
+theorem big_iff' (n m : Nat) : m = big n ↔ m = 10 + n := by rw [big_eq, Nat.add_comm]
+def bigger (n : Nat) : Nat := big n + 1
+theorem self (n m : Nat) : m = big n ↔ m = big n := Iff.rfl
+theorem around (n m : Nat) : m = big n ↔ m + 1 = bigger n := by simp [bigger]
+end P2
+
+/-- info: (true, true, true, true, #[none, none, none]) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let w ← (Walk.new (← getEnv)).visit #[``P1.big_iff, ``P1.big_iff', ``P2.big_iff, ``P2.big_iff', ``P2.self, ``P2.around]
+  let p1 := w.propertyHash? ``P1.big_iff ``P1.big
+  let p2 := w.propertyHash? ``P2.big_iff ``P2.big
+  return (p1.isSome && p1 == p2, w.meaning? ``P1.big != w.meaning? ``P2.big, w.meaning? ``P1.big_iff != w.meaning? ``P2.big_iff,
+    (w.propertyHash? ``P2.big_iff' ``P2.big).isSome && p2 != w.propertyHash? ``P2.big_iff' ``P2.big,
+    #[w.propertyHash? ``P2.self ``P2.big, w.propertyHash? ``P2.around ``P2.big, w.propertyHash? ``P2.big_iff ``P2.bigger])
+
+/-! In a restored walk, the property is hashed with the old hashes: `Q2.twice` rests on `Q2.one`,
+rewritten; with `Q1.one`'s hash, its property hash is version 1's. A constant restored rests on
+nothing: the property of `Q2.twice'` mentions `Q2.thrice`, which rests on `Q2.twice'`, and has a hash
+once `Q2.thrice` is restored, its two versions proved equal by other means. -/
+
+namespace Q1
+def one : Nat := 1
+def twice (n : Nat) : Nat := n + n + one
+theorem twice_iff (n m : Nat) : m = twice n ↔ m = n + n + one := Iff.rfl
+end Q1
+
+namespace Q2
+def one : Nat := Nat.succ 0
+def twice (n : Nat) : Nat := one + 2 * n
+theorem twice_iff (n m : Nat) : m = twice n ↔ m = n + n + one := by simp only [twice]; omega
+def twice' (n : Nat) : Nat := n + n
+def thrice (n : Nat) : Nat := twice' n + n
+theorem twice'_iff (n m : Nat) : m = twice' n ↔ m + n = thrice n := by simp only [twice', thrice]; omega
+end Q2
+
+/-- info: (true, true, none, true) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let names := #[``Q1.twice_iff, ``Q2.twice_iff, ``Q2.twice'_iff]
+  let w ← (Walk.new (← getEnv)).visit names
+  let r ← ((Walk.new (← getEnv)).restore #[(``Q2.one, (w.meaning? ``Q1.one).getD 0), (``Q2.thrice, 7)]).visit names
+  let old := w.propertyHash? ``Q1.twice_iff ``Q1.twice
+  return (old.isSome && old != w.propertyHash? ``Q2.twice_iff ``Q2.twice, old == r.propertyHash? ``Q2.twice_iff ``Q2.twice,
+    w.propertyHash? ``Q2.twice'_iff ``Q2.twice', (r.propertyHash? ``Q2.twice'_iff ``Q2.twice').isSome)
+
 end MeaningGraph.TestHash

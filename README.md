@@ -122,6 +122,12 @@ under one rule (`ltb-meaning/2`), so the two agree by construction:
   declarations, a declaration whose hash is then its old one differs from its old version only at
   them; `Walk.reaching` says which of them each declaration rests on.
 
+- **The property hash** (`ltb-property/1`: `Walk.propertyHash?`) of a theorem that characterizes a
+  definition (`∀ args x, x = d args ↔ P x args`) is the meaning hash of its statement with a marker in
+  the place of the definition. Equal in two versions, it says the definition is in both the one object
+  with the same property, however it was rewritten. There is none when the property rests on the
+  definition.
+
 So a declaration's meaning hash changes exactly when something in its `meaning` closure changes, and
 its content hash exactly when something in its `term` closure does (up to 64-bit collisions), whatever
 the rule's nodes.

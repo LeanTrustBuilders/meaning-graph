@@ -53,6 +53,10 @@ content (with the helpers it looks through) changes, or the meaning hash of some
 does; and that is exactly when something in its closure along the edges changed (up to 64-bit
 collisions). The node rule changes the graph and the local hash, never the meaning hash.
 
+**The property hash** (`ltb-property/1`, `Walk.propertyHash?`) of a theorem that characterizes a
+definition is the meaning hash of its statement with a marker in the place of the definition. Two
+versions of a definition whose characterizations have the same property hash are equal.
+
 ## The content hash (`ltb-content/1`)
 
 The same Merkle hash, from a walk that keeps proofs (`Walk.new env (keepProofs := true)`): nothing
@@ -95,6 +99,10 @@ def contentHasherName : String := "ltb-content/1"
 /-- The name of the defaults hash (`Walk.defaults?`), recorded with the hashes it gave. Bump it
 whenever what it hashes changes. -/
 def defaultsHasherName : String := "ltb-defaults/1"
+
+/-- The name of the property hash (`Walk.propertyHash?`), recorded with the hashes it gave. Bump it
+whenever what it hashes changes. -/
+def propertyHasherName : String := "ltb-property/1"
 
 /-! ## Erasing proofs -/
 
@@ -518,6 +526,43 @@ def Walk.reaching (w : Walk) (targets : Std.HashSet Name) (names : Array Name) :
     let h := blockHead w.env n
     let s := if targets.contains h then ({} : Std.HashSet Name).insert h else memo.getD h {}
     out.insert n (s.toArray.qsort (·.toString < ·.toString))
+
+/-- How many times `e` mentions the constant `d`, as a tree. Memoised: `e` can share subterms. -/
+partial def occurrences (d : Name) (e : Expr) : StateM (Std.HashMap ExprStructEq Nat) Nat := do
+  match e with
+  | .bvar _ | .fvar _ | .mvar _ | .sort _ | .lit _ => return 0
+  | .const n _ => return if n == d then 1 else 0
+  | _ =>
+  if let some k := (← get).get? e then return k
+  let k ← match e with
+    | .app f a => do pure ((← occurrences d f) + (← occurrences d a))
+    | .lam _ t b _ | .forallE _ t b _ => do pure ((← occurrences d t) + (← occurrences d b))
+    | .letE _ t v b _ => do pure ((← occurrences d t) + (← occurrences d v) + (← occurrences d b))
+    | .mdata _ b => occurrences d b
+    | .proj s _ b => do pure ((if s == d then 1 else 0) + (← occurrences d b))
+    | _ => pure 0
+  modify (·.insert e k)
+  return k
+
+/-- The property hash (`ltb-property/1`) of the theorem `thm`, which the walk visited, about the
+definition `d`: the meaning hash of its statement with a marker in the place of `d`. It is `none` unless
+the statement mentions `d` once, and nothing else it mentions rests on `d` (a constant restored to an
+old hash rests on nothing).
+
+When `thm` characterizes `d` (`∀ args x, x = d args ↔ P x args`), this is the hash of the property `P`
+and of the type `d` has it in, whatever the construction of `d`. Equal in two versions, it says that
+`d` is in both the one object with the same property: the two versions of `d` are equal, however `d` was
+rewritten. A property that rests on `d` says nothing of the kind, even proved: `d` may have changed
+under both sides. -/
+def Walk.propertyHash? (w : Walk) (thm d : Name) : Option UInt64 := do
+  let b ← w.blocks.get? (blockHead w.env thm)
+  guard (b.kind == .prop && blockHead w.env d == d)
+  let count := Id.run ((b.exprs.foldlM (init := 0) fun k e => return k + (← occurrences d e)).run' {})
+  guard (count == 1)
+  let others := b.mentions.filter (· != d)
+  let under := w.reaching ((∅ : Std.HashSet Name).insert d) others
+  guard (others.all fun m => (under.getD m #[]).isEmpty)
+  return b.hash fun n => if n == d then mixHash 71 71 else (w.hash? n).getD (hashName n)
 
 /-- A new walk under `rule`, which erases proofs unless `keepProofs`. -/
 def Walk.new (env : Environment) (rule : Rule := .meaning) (keepProofs := false) : Walk :=
