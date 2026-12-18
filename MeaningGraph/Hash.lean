@@ -384,6 +384,7 @@ partial def hashExpr (lps : List Name) (ref : Name → UInt64) (e : Expr) : Hash
         (mixHash (← hashExpr lps ref v) (← hashExpr lps ref b)))
     | .lit (.natVal n) => pure (mixHash 29 (hash n))
     | .lit (.strVal s) => pure (mixHash 30 (hash s))
+    | .lit (.byteArrayVal v) => pure (mixHash 33 (hash v))
     | .mdata _ b => hashExpr lps ref b
     | .proj s i b => pure <| mixHash 31 (mixHash (ref s) (mixHash i.toUInt64 (← hashExpr lps ref b)))
     | .fvar _ | .mvar _ => pure 32

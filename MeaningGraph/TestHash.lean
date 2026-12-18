@@ -520,4 +520,18 @@ end Q2
   return (old.isSome && old != w.propertyHash? ``Q2.twice_iff ``Q2.twice, old == r.propertyHash? ``Q2.twice_iff ``Q2.twice,
     w.propertyHash? ``Q2.twice'_iff ``Q2.twice', (r.propertyHash? ``Q2.twice'_iff ``Q2.twice').isSome)
 
+/-! ## Literals
+
+A byte array literal `b"…"` is hashed by its bytes, as a string literal is by its characters. -/
+
+def bytesAB : ByteArray := b"ab"
+def bytesAB' : ByteArray := b"ab"
+def bytesAC : ByteArray := b"ac"
+
+/-- info: (true, false) -/
+#guard_msgs in
+#eval show MetaM _ from do
+  let hs ← meanings #[``bytesAB, ``bytesAB', ``bytesAC]
+  return (hs[0]! == hs[1]!, hs[0]! == hs[2]!)
+
 end MeaningGraph.TestHash
